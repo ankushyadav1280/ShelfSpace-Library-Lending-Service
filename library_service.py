@@ -77,3 +77,44 @@ class LibraryService:
         self.loan_repository.update(loan)
 
         return loan
+
+    def search_books(self, query: str):
+
+        query = query.strip().lower()
+
+        if not query:
+            return []
+
+        results = []
+
+        for book in self.book_repository.list():
+
+            score = 0
+
+            title = book.title.lower()
+            author = book.author.lower()
+
+            if title == query:
+                score += 10
+
+            elif query in title:
+                score += 5
+
+            if query in author:
+                score += 3
+
+            if score > 0:
+                results.append({
+                    "title": book.title,
+                    "author": book.author,
+                    "isbn": book.isbn,
+                    "score": score
+                })
+
+                results = sorted(
+            results,
+            key=lambda item: item["score"],
+            reverse=True
+        )
+
+        return results[:10]
