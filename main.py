@@ -1,10 +1,19 @@
 
+import os
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from models import Book, Copy
 from store import BookRepository, LoanRepository
+
+from database import initialize_database, DATABASE_NAME
+
+from sqlite_store import (
+    SqliteBookRepository,
+    SqliteLoanRepository
+)
 
 from library_service import (
     LibraryService,
@@ -14,6 +23,7 @@ from library_service import (
 )
 
 
+# Initialize FastAPI application
 app = FastAPI(
     title="ShelfSpace Library API",
     description="Library Lending Service REST API",
@@ -21,11 +31,38 @@ app = FastAPI(
 )
 
 
-# Initialize repositories
-book_repo = BookRepository()
-loan_repo = LoanRepository()
+# Storage configuration
+STORAGE_TYPE = os.getenv(
+    "STORAGE_TYPE", "memory"
+).lower()
 
-library = LibraryService(book_repo, loan_repo)
+DB_PATH = os.getenv(
+    "DB_PATH", DATABASE_NAME
+)
+
+
+# Initialize repositories
+if STORAGE_TYPE == "sqlite":
+
+    initialize_database(DB_PATH)
+
+    book_repo = SqliteBookRepository(DB_PATH)
+    loan_repo = SqliteLoanRepository(DB_PATH)
+
+else:
+
+    book_repo = BookRepository()
+    loan_repo = LoanRepository()
+
+
+# Initialize library service
+library = LibraryService(
+    book_repo,
+    loan_repo
+)
+
+print(f"Storage mode: {STORAGE_TYPE}")
+
 
 # Sample dataset - 20 books
 sample_books = [
@@ -56,21 +93,27 @@ sample_books = [
 for index, (title, author, isbn) in enumerate(
     sample_books, start=1
 ):
+
     book = Book(
         title=title,
         author=author,
         isbn=isbn
     )
 
-    book_repo.add(book)
+    # Avoid overwriting existing books
+    if book_repo.get(isbn) is None:
+        book_repo.add(book)
 
-    book_repo.add_copy(
-        Copy(
-            copy_id=f"COPY{index:03d}",
-            book=book
+    copy_id = f"COPY{index:03d}"
+
+    # Avoid resetting existing copy availability
+    if book_repo.get_copy(copy_id) is None:
+        book_repo.add_copy(
+            Copy(
+                copy_id=copy_id,
+                book=book
+            )
         )
-    )
-
 
 
 # Request model
@@ -82,7 +125,8 @@ class CheckoutRequest(BaseModel):
 # Exception handlers
 @app.exception_handler(NoCopyAvailableError)
 async def no_copy_handler(
-    request: Request, exc: NoCopyAvailableError
+    request: Request,
+    exc: NoCopyAvailableError
 ):
     return JSONResponse(
         status_code=409,
@@ -92,7 +136,8 @@ async def no_copy_handler(
 
 @app.exception_handler(LoanNotFoundError)
 async def loan_not_found_handler(
-    request: Request, exc: LoanNotFoundError
+    request: Request,
+    exc: LoanNotFoundError
 ):
     return JSONResponse(
         status_code=404,
@@ -102,7 +147,8 @@ async def loan_not_found_handler(
 
 @app.exception_handler(LoanAlreadyReturnedError)
 async def already_returned_handler(
-    request: Request, exc: LoanAlreadyReturnedError
+    request: Request,
+    exc: LoanAlreadyReturnedError
 ):
     return JSONResponse(
         status_code=409,
@@ -110,7 +156,7 @@ async def already_returned_handler(
     )
 
 
-# API endpoints
+# Home endpoint
 @app.get("/")
 def home():
     return {
@@ -118,11 +164,13 @@ def home():
     }
 
 
+# List all books
 @app.get("/books")
 def get_books():
     return book_repo.list()
 
 
+# Checkout a book
 @app.post("/checkout")
 def checkout(request: CheckoutRequest):
     return library.checkout(
@@ -131,13 +179,16 @@ def checkout(request: CheckoutRequest):
     )
 
 
+# Return a book
 @app.post("/return/{loan_id}")
 def return_book(loan_id: str):
     return library.return_copy(loan_id)
 
 
+# Get loan details
 @app.get("/loans/{loan_id}")
 def get_loan(loan_id: str):
+
     loan = loan_repo.get(loan_id)
 
     if loan is None:
@@ -146,6 +197,9 @@ def get_loan(loan_id: str):
         )
 
     return loan
+
+
+# Ranked book search
 @app.get("/books/search")
 def search_books(q: str):
     return library.search_books(q)

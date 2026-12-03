@@ -4,3 +4,8 @@ __pycache__/
 .venv/
 venv/
 .env
+# SQLite database files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

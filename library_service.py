@@ -1,11 +1,18 @@
 
 from datetime import date, timedelta
 from uuid import uuid4
+from threading import RLock
 
 from models import Loan
 from store import BookRepository, LoanRepository
+from cache import LRUCache
 
 
+# Shared lock for concurrent operations
+operation_lock = RLock()
+
+
+# Custom exceptions
 class NoCopyAvailableError(Exception):
     pass
 
@@ -20,101 +27,130 @@ class LoanAlreadyReturnedError(Exception):
 
 class LibraryService:
 
-    def __init__(self, book_repository: BookRepository,
-                 loan_repository: LoanRepository):
-
+    def __init__(
+        self,
+        book_repository,
+        loan_repository
+    ):
         self.book_repository = book_repository
         self.loan_repository = loan_repository
 
-    def checkout(self, isbn: str, borrower_name: str):
+        self.search_cache = LRUCache(max_size=100)
 
-        copies = self.book_repository.list_copies(isbn)
+    # Thread-safe checkout
+    def checkout(self, isbn, borrower_name):
 
-        available_copy = next(
-            (copy for copy in copies if copy.is_available),
-            None
-        )
+        with operation_lock:
 
-        if available_copy is None:
-            raise NoCopyAvailableError(
-                f"No available copy for ISBN: {isbn}"
+            copies = self.book_repository.list_copies(isbn)
+
+            available_copy = next(
+                (
+                    copy for copy in copies
+                    if copy.is_available
+                ),
+                None
             )
 
-        available_copy.is_available = False
-        self.book_repository.update_copy(available_copy)
+            if available_copy is None:
+                raise NoCopyAvailableError(
+                    f"No available copy for ISBN: {isbn}"
+                )
 
-        loan = Loan(
-            loan_id=str(uuid4()),
-            copy=available_copy,
-            borrower_name=borrower_name,
-            due_date=date.today() + timedelta(days=14),
-            returned=False
-        )
+            available_copy.is_available = False
 
-        self.loan_repository.add(loan)
-
-        return loan
-
-
-    def return_copy(self, loan_id: str):
-
-        loan = self.loan_repository.get(loan_id)
-
-        if loan is None:
-            raise LoanNotFoundError(
-                f"Loan not found: {loan_id}"
+            self.book_repository.update_copy(
+                available_copy
             )
 
-        if loan.returned:
-            raise LoanAlreadyReturnedError(
-                f"Loan already returned: {loan_id}"
+            loan = Loan(
+                loan_id=str(uuid4()),
+                copy=available_copy,
+                borrower_name=borrower_name,
+                due_date=date.today() + timedelta(days=14)
             )
 
-        loan.returned = True
-        loan.copy.is_available = True
+            self.loan_repository.add(loan)
 
-        self.book_repository.update_copy(loan.copy)
-        self.loan_repository.update(loan)
+            self.search_cache.clear()
 
-        return loan
+            return loan
 
-    def search_books(self, query: str):
+    # Thread-safe return
+    def return_copy(self, loan_id):
 
-        query = query.strip().lower()
+        with operation_lock:
 
-        if not query:
-            return []
+            loan = self.loan_repository.get(loan_id)
 
-        results = []
+            if loan is None:
+                raise LoanNotFoundError(
+                    f"Loan not found: {loan_id}"
+                )
 
-        for book in self.book_repository.list():
+            if loan.returned:
+                raise LoanAlreadyReturnedError(
+                    f"Loan already returned: {loan_id}"
+                )
 
-            score = 0
+            loan.returned = True
+            loan.copy.is_available = True
 
-            title = book.title.lower()
-            author = book.author.lower()
+            self.book_repository.update_copy(loan.copy)
 
-            if title == query:
-                score += 10
+            self.loan_repository.update(loan)
 
-            elif query in title:
-                score += 5
+            self.search_cache.clear()
 
-            if query in author:
-                score += 3
+            return loan
 
-            if score > 0:
-                results.append({
-                    "title": book.title,
-                    "author": book.author,
-                    "isbn": book.isbn,
-                    "score": score
-                })
+    # Ranked search with LRU caching
+    def search_books(self, query):
 
-                results = sorted(
-            results,
-            key=lambda item: item["score"],
-            reverse=True
-        )
+        with operation_lock:
 
-        return results[:10]
+            query = query.strip().lower()
+
+            if not query:
+                return []
+
+            cached_results = self.search_cache.get(query)
+
+            if cached_results is not None:
+                return cached_results
+
+            results = []
+
+            for book in self.book_repository.list():
+
+                score = 0
+
+                title = book.title.lower()
+                author = book.author.lower()
+
+                if title == query:
+                    score += 10
+
+                elif query in title:
+                    score += 5
+
+                if query in author:
+                    score += 3
+
+                if score > 0:
+                    results.append({
+                        "title": book.title,
+                        "author": book.author,
+                        "isbn": book.isbn,
+                        "score": score
+                    })
+
+            results = sorted(
+                results,
+                key=lambda item: item["score"],
+                reverse=True
+            )[:10]
+
+            self.search_cache.put(query, results)
+
+            return results
