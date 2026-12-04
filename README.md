@@ -230,3 +230,23 @@ database files.
 ## Developed For
 
 SkillMe Software Development Engineering Internship
+
+
+## Week 4 - CI, Load Handling and Deployment Readiness
+
+- GitHub Actions CI workflow
+- Bulk book import REST API
+- Set-based ISBN deduplication
+- 600-record bulk import testing
+- Structured JSON request logging
+- Database health monitoring
+- 40 automated tests
+- Deployment documentation
+
+## Deployment Guide
+
+For installation, environment configuration,
+database initialization, production startup
+and CI testing, refer to:
+
+[DEPLOY.md](DEPLOY.md)
